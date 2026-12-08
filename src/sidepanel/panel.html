@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Nerdy Prince · X → Telegram</title>
+    <link rel="stylesheet" href="panel.css" />
+  </head>
+  <body>
+    <div class="aurora"></div>
+
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="26" height="26">
+            <defs>
+              <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#6ee7ff" />
+                <stop offset="1" stop-color="#a78bfa" />
+              </linearGradient>
+            </defs>
+            <path
+              fill="url(#bg)"
+              d="M16 1.5c1.2 3.4 2.6 5.4 4.6 6.6-2-.1-3.6.2-5 1 1.3 1.3 2.3 3 3.2 5.4-1.8-1.6-3.6-2.4-5.6-2.6 1.1 1.7 1.8 3.7 2.3 6.3-1.9-2-3.8-3.1-5.9-3.6 1 1.9 1.5 4 1.7 6.6-2.1-2.4-4.2-3.7-6.4-4.3 1.9 2.4 2.6 5.2 2.6 8.7-1.3-1.6-2.9-2.7-4.7-3.5 2.3 3 3.4 6.1 3.3 9.7C5.6 27.5 3 25 1.5 22.3c1.9 5.2 6 8.2 12.3 8.2 7.7 0 12.8-4.9 12.8-12.5 0-1.6-.2-3.1-.5-4.4-1.6 2.2-3.5 3.7-5.7 4.6 1.4-2.6 2.2-5.4 2.4-8.3-1.8 2.1-3.9 3.5-6.2 4.4 1.3-2.3 2-4.8 2.1-7.4C18.6 8.7 16.9 9.5 16 1.5z"
+            />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">Nerdy&nbsp;Prince</span>
+          <span class="brand-sub">X → Telegram GIF Bridge</span>
+        </div>
+      </div>
+      <button id="btn-reset" class="ghost-btn" title="بازنشانی">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5" />
+        </svg>
+      </button>
+    </header>
+
+    <main class="stage">
+      <!-- ============ STEP 0: WELCOME ============ -->
+      <section class="view" id="view-welcome" data-view="welcome">
+        <div class="hero card">
+          <h1>گیف‌های X را مستقیم بفرست تو تلگرام</h1>
+          <p class="muted">
+            یک کلیک روی هر گیف در X، و همان لحظه به مجموعهٔ
+            <b>GIFهای ذخیره‌شده</b> اکانت تلگرامت اضافه می‌شود — بدون دانلود دستی،
+            بدون فوروارد، بدون دردسر.
+          </p>
+          <div class="feature-grid">
+            <div class="chip"><span>⚡</span> اتصال مستقیم MTProto</div>
+            <div class="chip"><span>🔐</span> سشن فقط روی همین دستگاه</div>
+            <div class="chip"><span>🧭</span> ویزارد قدم‌به‌قدم</div>
+          </div>
+          <button class="primary-btn" id="btn-start">بیا شروع کنیم</button>
+          <p class="micro">اگر قبلاً وصل شده‌ای، مستقیم می‌رویم سراغ کار.</p>
+        </div>
+      </section>
+
+      <!-- ============ STEP 1: GET API CREDENTIALS ============ -->
+      <section class="view" id="view-creds" data-view="creds" hidden>
+        <div class="wiz-head">
+          <span class="step-badge">مرحله ۱ از ۳</span>
+          <h2>گرفتن کلید API از تلگرام</h2>
+          <div class="progress"><i style="width: 33%"></i></div>
+        </div>
+
+        <div class="card">
+          <p class="muted">
+            برای اینکه اکستنشن بتواند به اکانتت وصل شود، باید یک بار
+            <b>api_id</b> و <b>api_hash</b> از پنل رسمی تلگرام بگیری. کاملاً رایگان و
+            مخصوص خودت است.
+          </p>
+
+          <ol class="guide" id="guide-creds">
+            <li data-key="open">
+              <div class="g-title">
+                <span class="g-num">۱</span> صفحهٔ رسمی تلگرام را باز کن
+              </div>
+              <div class="g-body">
+                روی دکمهٔ زیر بزن؛ یک تب جدید روی <code>my.telegram.org</code> باز می‌شود.
+                آنجا با شمارهٔ خودت وارد شو.
+              </div>
+              <button class="inline-btn" data-act="open-mytelegram">
+                باز کردن my.telegram.org ↗
+              </button>
+            </li>
+
+            <li data-key="apikeys">
+              <div class="g-title"><span class="g-num">۲</span> برو به «API development tools»</div>
+              <div class="g-body">
+                بعد از ورود، از منوی صفحه روی
+                <code>API development tools</code> بزن.
+                <button class="mini-link" data-act="highlight" data-target="apikeys">نشانم بده کجاست</button>
+              </div>
+            </li>
+
+            <li data-key="appform">
+              <div class="g-title"><span class="g-num">۳</span> فرم ساخت اپ را پر کن</div>
+              <div class="g-body">
+                دو فیلد را پر کن (اسم دلخواه):
+                <div class="field-hint"><b>App title:</b> <code>Nerdy Prince</code></div>
+                <div class="field-hint"><b>Short name:</b> <code>nerdyprince</code></div>
+                بقیه را خالی بگذار و <b>Create application</b> را بزن.
+                <button class="mini-link" data-act="highlight" data-target="appform">نشانم بده</button>
+              </div>
+            </li>
+
+            <li data-key="copy">
+              <div class="g-title"><span class="g-num">۴</span> مقادیر را کپی کن</div>
+              <div class="g-body">
+                عدد جلوی <code>App api_id</code> و رشتهٔ <code>App api_hash</code> را کپی کن
+                و پایین همین پنل بچسبان.
+                <button class="mini-link" data-act="highlight" data-target="copy">نشانم بده</button>
+              </div>
+            </li>
+          </ol>
+
+          <div class="field-row">
+            <label class="fld">
+              <span>api_id</span>
+              <input id="inp-apiid" type="text" inputmode="numeric" placeholder="مثلاً 1234567" autocomplete="off" />
+            </label>
+            <label class="fld">
+              <span>api_hash</span>
+              <input id="inp-apihash" type="text" placeholder="مثلاً a1b2c3…" autocomplete="off" />
+            </label>
+          </div>
+
+          <div class="actions">
+            <button class="primary-btn" id="btn-save-creds">ذخیره و ادامه</button>
+            <span class="status" id="creds-status"></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ STEP 2: LOGIN ============ -->
+      <section class="view" id="view-login" data-view="login" hidden>
+        <div class="wiz-head">
+          <span class="step-badge">مرحله ۲ از ۳</span>
+          <h2>ورود به اکانت تلگرام</h2>
+          <div class="progress"><i style="width: 66%"></i></div>
+        </div>
+
+        <div class="card">
+          <!-- phone -->
+          <div class="login-stage" id="ls-phone">
+            <p class="muted">
+              شمارهٔ تلگرامت را با کد کشور وارد کن. کد تأیید داخل خود تلگرام
+              (یا پیامک) برایت می‌آید.
+            </p>
+            <label class="fld">
+              <span>شمارهٔ موبایل</span>
+              <input id="inp-phone" type="tel" dir="ltr" placeholder="+98 912 000 0000" autocomplete="off" />
+            </label>
+            <div class="actions">
+              <button class="primary-btn" id="btn-sendcode">ارسال کد</button>
+              <span class="status" id="phone-status"></span>
+            </div>
+          </div>
+
+          <!-- code -->
+          <div class="login-stage" id="ls-code" hidden>
+            <p class="muted" id="code-hint">کد را از تلگرام بگیر و بنویس.</p>
+            <label class="fld">
+              <span>کد تأیید</span>
+              <input id="inp-code" type="text" inputmode="numeric" dir="ltr" placeholder="12345" autocomplete="off" />
+            </label>
+            <div class="actions">
+              <button class="primary-btn" id="btn-submitcode">تأیید کد</button>
+              <button class="ghost-btn small" id="btn-backphone">تغییر شماره</button>
+              <span class="status" id="code-status"></span>
+            </div>
+          </div>
+
+          <!-- password -->
+          <div class="login-stage" id="ls-password" hidden>
+            <p class="muted">
+              این اکانت تأیید دومرحله‌ای دارد. رمز (password) تلگرامت را وارد کن.
+            </p>
+            <label class="fld">
+              <span>رمز دو مرحله‌ای</span>
+              <input id="inp-password" type="password" dir="ltr" autocomplete="off" />
+            </label>
+            <div class="actions">
+              <button class="primary-btn" id="btn-submitpassword">ورود</button>
+              <span class="status" id="password-status"></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ STEP 3: READY / HUB ============ -->
+      <section class="view" id="view-hub" data-view="hub" hidden>
+        <div class="wiz-head">
+          <span class="step-badge ok">مرحله ۳ از ۳ · آمادهٔ کار</span>
+          <h2>متصل شدی ✅</h2>
+          <div class="progress done"><i style="width: 100%"></i></div>
+        </div>
+
+        <div class="card account-card">
+          <div class="avatar" id="me-avatar">NP</div>
+          <div class="me-info">
+            <div class="me-name" id="me-name">—</div>
+            <div class="me-sub" id="me-sub"></div>
+          </div>
+          <div class="me-stat">
+            <span id="gif-count">…</span>
+            <small>گیف ذخیره‌شده</small>
+          </div>
+        </div>
+
+        <div class="card queue-card">
+          <div class="queue-head">
+            <h3>صف انتقال</h3>
+            <button class="inline-btn sm" id="btn-open-x">باز کردن X ↗</button>
+          </div>
+          <p class="muted small">
+            در X روی گیف زیر هر توییت، دکمهٔ
+            <b>«افزودن به تلگرام»</b> را بزن. یا لینک توییت را اینجا بچسبان:
+          </p>
+          <div class="paste-row">
+            <input id="inp-tweeturl" type="url" dir="ltr" placeholder="https://x.com/…/status/…" />
+            <button class="primary-btn sm" id="btn-add-url">افزودن</button>
+          </div>
+
+          <ul class="queue" id="queue-list"></ul>
+          <div class="empty" id="queue-empty">هنوز چیزی در صف نیست.</div>
+        </div>
+
+        <div class="card settings-card">
+          <h3>تنظیمات</h3>
+          <label class="switch">
+            <input type="checkbox" id="opt-autodelete" checked />
+            <span class="track"></span>
+            <span class="lbl">پاک کردن پیام موقت پس از افزودن</span>
+          </label>
+          <label class="switch">
+            <input type="checkbox" id="opt-autoclose" />
+            <span class="track"></span>
+            <span class="lbl">بستن خودکار پنل بعد از پایان صف</span>
+          </label>
+          <div class="actions">
+            <button class="ghost-btn small" id="btn-logout">خروج از اکانت</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <div class="toast-wrap" id="toasts"></div>
+
+    <script type="module" src="panel.bundle.js"></script>
+  </body>
+</html>
