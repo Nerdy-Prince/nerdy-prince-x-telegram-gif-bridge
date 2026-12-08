@@ -76,6 +76,7 @@ async function handleBridgeGif(payload, sender) {
     detail: `${payload.width || '?'}×${payload.height || '?'}`,
     state: 'pending',
     progress: 0,
+    createdAt: Date.now(),
   });
   await chrome.storage.local.set({ queue: list });
 

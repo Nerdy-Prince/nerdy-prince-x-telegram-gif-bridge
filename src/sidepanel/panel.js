@@ -37,29 +37,107 @@ async function saveQueue() {
   await chrome.storage.local.set({ queue });
 }
 
+// Sort so active work is on top and finished items fall to the bottom, then by
+// recency. This keeps the list tidy and keeps what you're actually doing visible.
+const STATE_ORDER = { working: 0, pending: 1, error: 2, done: 3 };
+function sortedQueue() {
+  return [...queue].sort((a, b) => {
+    const s = (STATE_ORDER[a.state] ?? 9) - (STATE_ORDER[b.state] ?? 9);
+    if (s !== 0) return s;
+    return (b.createdAt || 0) - (a.createdAt || 0); // newest first within a group
+  });
+}
+
 function renderQueue() {
   const list = $('queue-list');
+  const doneCount = queue.filter((q) => q.state === 'done').length;
+  const activeCount = queue.length - doneCount;
+
+  // toolbar: count + "clear finished"
+  const bar = $('queue-toolbar');
+  if (bar) {
+    bar.hidden = queue.length === 0;
+    $('queue-count').textContent = activeCount
+      ? `${activeCount} در جریان${doneCount ? ` · ${doneCount} انجام‌شده` : ''}`
+      : `${doneCount} انجام‌شده`;
+    $('btn-clear-done').hidden = doneCount === 0;
+  }
+
   list.innerHTML = '';
   $('queue-empty').hidden = queue.length > 0;
-  queue.forEach((item) => {
+
+  const items = sortedQueue();
+  let lastGroup = null;
+  items.forEach((item) => {
+    // a small separator before the finished section
+    const group = item.state === 'done' ? 'done' : 'active';
+    if (group === 'done' && lastGroup !== 'done') {
+      const sep = document.createElement('li');
+      sep.className = 'q-sep';
+      sep.textContent = 'انجام‌شده‌ها';
+      list.appendChild(sep);
+    }
+    lastGroup = group;
+
     const li = document.createElement('li');
     li.dataset.id = item.id;
+    li.className = `q-item q-${item.state}`;
     const canRetry = item.state === 'error' || item.state === 'pending';
+    const showBar = item.state === 'working' || item.state === 'pending';
+    const thumb = item.poster
+      ? `<img class="q-thumb" alt="" src="${item.poster}" />`
+      : `<span class="q-thumb q-thumb-empty"></span>`;
     li.innerHTML = `
-      <img class="q-thumb" alt="" src="${item.poster || ''}" />
+      <div class="q-preview" title="پیش‌نمایش">
+        ${thumb}
+        ${item.url ? `<video class="q-hover" muted loop playsinline preload="none" src="${item.url}"></video>` : ''}
+      </div>
       <div class="q-body">
         <div class="q-title">${item.label || 'گیف X'}</div>
         <div class="q-meta">${item.detail || ''}</div>
-        <div class="q-bar"><i style="width:${Math.round((item.progress || 0) * 100)}%"></i></div>
+        ${showBar ? `<div class="q-bar"><i style="width:${Math.round((item.progress || 0) * 100)}%"></i></div>` : ''}
       </div>
       <div class="q-actions">
         <div class="q-state ${item.state}">${stateLabel(item.state)}</div>
         ${canRetry ? '<button class="q-retry" title="تلاش مجدد">↻</button>' : ''}
         <button class="q-remove" title="حذف">✕</button>
       </div>`;
+    wirePreview(li);
     li.querySelector('.q-retry')?.addEventListener('click', () => retryItem(item.id));
     li.querySelector('.q-remove').addEventListener('click', () => removeItem(item.id));
     list.appendChild(li);
+  });
+}
+
+// Hover-to-play preview videos, lazily loaded so we don't fetch every clip.
+function wirePreview(li) {
+  const wrap = li.querySelector('.q-preview');
+  const vid = li.querySelector('.q-hover');
+  if (!wrap || !vid) return;
+  let loaded = false;
+  const load = () => {
+    if (!loaded) {
+      vid.load();
+      loaded = true;
+    }
+    vid.play().catch(() => {});
+  };
+  const stop = () => {
+    try {
+      vid.pause();
+      vid.currentTime = 0;
+    } catch {
+      /* ignore */
+    }
+  };
+  wrap.addEventListener('mouseenter', load);
+  wrap.addEventListener('mouseleave', stop);
+  wrap.addEventListener('focusin', load);
+  wrap.addEventListener('focusout', stop);
+  wrap.addEventListener('click', () => {
+    wrap.classList.toggle('playing');
+    if (wrap.classList.contains('playing')) load();
+    else stop();
   });
 }
 
@@ -89,6 +167,25 @@ async function removeItem(id) {
   queue = queue.filter((x) => x.id !== id);
   await saveQueue();
   renderQueue();
+}
+
+async function clearDone() {
+  queue = queue.filter((x) => x.state !== 'done');
+  await saveQueue();
+  renderQueue();
+}
+
+// Keep the finished list from piling up: after each successful add we retain at
+// most the newest few "done" items, pruning older ones automatically.
+async function pruneDone(keep = 3) {
+  const done = queue.filter((x) => x.state === 'done');
+  if (done.length <= keep) return;
+  const keepIds = new Set(
+    done.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, keep).map((x) => x.id),
+  );
+  const before = queue.length;
+  queue = queue.filter((x) => x.state !== 'done' || keepIds.has(x.id));
+  if (queue.length !== before) await saveQueue();
 }
 
 /* ----------------------------- routing ----------------------------- */
@@ -287,6 +384,7 @@ async function onLoggedIn(me) {
 
 /* ------------------------------- hub ------------------------------- */
 $('btn-open-x').onclick = () => chrome.tabs.create({ url: 'https://x.com/home' });
+$('btn-clear-done').onclick = () => clearDone();
 
 $('btn-add-url').onclick = () => addByUrl($('inp-tweeturl').value.trim());
 $('inp-tweeturl').addEventListener('keydown', (e) => {
@@ -368,6 +466,7 @@ async function enqueue(media, tweetUrl) {
     detail: `${media.width || '?'}×${media.height || '?'}`,
     state: 'pending',
     progress: 0,
+    createdAt: Date.now(),
   });
   await saveQueue();
   renderQueue();
@@ -428,6 +527,9 @@ async function processQueue() {
     }
     const doneCount = queue.filter((q) => q.state === 'done').length;
     if (doneCount) refreshCount();
+    // Keep the finished list from piling up.
+    await pruneDone(3);
+    renderQueue();
     const s = await Store.getSettings();
     if (s.autoClose && queue.length && queue.every((q) => q.state === 'done')) {
       setTimeout(() => window.close(), 1500);

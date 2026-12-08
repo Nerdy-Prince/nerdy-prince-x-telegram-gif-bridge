@@ -333,10 +333,60 @@ code {
   animation: rise 0.3s;
 }
 .q-thumb {
-  width: 46px; height: 34px; flex: 0 0 46px;
+  width: 34px; height: 34px; flex: 0 0 34px;
   border-radius: 8px; object-fit: cover;
   background: #11131f; border: 1px solid var(--stroke);
+  display: block;
 }
+.q-thumb-empty { display: block; background: linear-gradient(135deg, #171a2e, #10121f); }
+
+/* compact preview: a tiny thumbnail that plays the clip on hover */
+.q-preview {
+  position: relative;
+  width: 34px; height: 34px; flex: 0 0 34px;
+  border-radius: 8px;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+.q-preview .q-thumb { width: 100%; height: 100%; }
+.q-hover {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 0.2s;
+  background: #000;
+}
+.q-preview:hover .q-hover,
+.q-preview.playing .q-hover { opacity: 1; }
+
+/* the finished items are visually quieter */
+.q-item.q-done { opacity: 0.75; }
+.q-item.q-done .q-title { color: var(--muted); }
+
+.q-sep {
+  list-style: none;
+  font-size: 10.5px;
+  color: var(--dim);
+  text-align: center;
+  padding: 6px 0 2px;
+  position: relative;
+}
+.q-sep::before, .q-sep::after {
+  content: ''; position: absolute; top: 50%; width: 30%; height: 1px;
+  background: var(--stroke);
+}
+.q-sep::before { right: 0; }
+.q-sep::after { left: 0; }
+
+.queue-toolbar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px;
+  margin: 4px 0 8px;
+  font-size: 11.5px;
+}
+.q-count { color: var(--muted); }
+.queue-toolbar[hidden] { display: none; }
 .q-body { flex: 1; min-width: 0; }
 .q-title { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .q-meta { font-size: 10.5px; color: var(--dim); }

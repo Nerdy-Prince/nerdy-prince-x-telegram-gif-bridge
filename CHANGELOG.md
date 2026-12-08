@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented here.
 
+## [1.2.0] — 2026-12-08
+
+### Added
+- **Inline preview**: each queue item shows a small thumbnail that plays the clip
+  on hover (or on tap), so you can tell what you're sending at a glance.
+
+### Changed
+- **Tidier queue**: active items (sending/queued/errored) stay on top and finished
+  items drop to a separate, visually quieter "انجام‌شده‌ها" section.
+- Added a queue toolbar showing the counts and a **"پاک کردن انجام‌شده‌ها"**
+  button to clear finished items in one click.
+- Finished items now **auto-prune**: only the newest few are kept, so the list
+  never piles up.
+
 ## [1.1.0] — 2026-12-08
 
 ### Fixed
