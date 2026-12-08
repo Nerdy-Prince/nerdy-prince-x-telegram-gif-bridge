@@ -22,7 +22,9 @@ const chrome = {
     onStartup: { addListener() {} },
     getURL: (p) => `chrome-extension://test/${p}`,
     getContexts: async ({ contextTypes }) =>
-      contextTypes.includes('OFFSCREEN_DOCUMENT') && offscreenExists ? [{ contextType: 'OFFSCREEN_DOCUMENT' }] : [],
+      contextTypes && contextTypes.includes('OFFSCREEN_DOCUMENT') && offscreenExists
+        ? [{ contextType: 'OFFSCREEN_DOCUMENT', documentUrl: 'chrome-extension://test/offscreen/offscreen.html' }]
+        : [],
     onMessage: { addListener: (fn) => listeners.push(fn) },
     sendMessage: (msg, cb) => {
       // Router → offscreen worker.
@@ -122,6 +124,24 @@ const dispatch = (msg, sender) =>
   console.log('  ✓ panel commands (RUN) are forwarded to the offscreen worker');
 }
 
+// 2) BRIDGE_GIFS (batch, one message for a multi-clip tweet) enqueues all and answers.
+{
+  const before = offMessages.length;
+  const resp = await dispatch({
+    type: 'BRIDGE_GIFS',
+    payloads: [
+      { url: 'https://video.twimg.com/tweet_video/a.mp4', type: 'gif', width: 100, height: 100 },
+      { url: 'https://video.twimg.com/tweet_video/b.mp4', type: 'gif', width: 100, height: 100 },
+    ],
+  });
+  assert.equal(resp.ok, true, 'BRIDGE_GIFS resolved ok');
+  assert.equal(resp.queued, 2, 'reports both queued');
+  const enq = offMessages.slice(before).find((m) => m.type === 'ENQUEUE');
+  assert.ok(enq, 'routed one ENQUEUE');
+  assert.equal(enq.items.length, 2, 'one message carried both clips');
+  console.log('  ✓ BRIDGE_GIFS batches a multi-clip tweet into a single ENQUEUE');
+}
+
 // 3) STATE is routed to offscreen.
 {
   const resp = await dispatch({ type: 'STATE' });
@@ -130,12 +150,12 @@ const dispatch = (msg, sender) =>
   console.log('  ✓ STATE forwarded to offscreen');
 }
 
-// 4) BRIDGE_GIF with no url answers an error (does not hang).
+// 4) BRIDGE_GIFS with no urls answers an error (does not hang).
 {
-  const resp = await dispatch({ type: 'BRIDGE_GIF', payload: {} });
+  const resp = await dispatch({ type: 'BRIDGE_GIFS', payloads: [{}, { url: '' }] });
   assert.equal(resp.ok, false);
   assert.equal(resp.error, 'NO_URL');
-  console.log('  ✓ BRIDGE_GIF without url returns an error, never hangs');
+  console.log('  ✓ BRIDGE_GIFS without urls returns an error, never hangs');
 }
 
 // 5) EXTRACT_TWEET returns media.

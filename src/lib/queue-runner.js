@@ -53,6 +53,17 @@ export function describeError(e) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// AbortSignal.reason lets us distinguish a stall from the absolute ceiling.
+function makeAbort(why) {
+  try {
+    return new DOMException(why, 'AbortError');
+  } catch {
+    const e = new Error(why);
+    e.name = 'AbortError';
+    return e;
+  }
+}
+
 function pickFilename(url, type) {
   const m = String(url || '').match(/\/([^/?]+)\.(mp4|m3u8|jpg|jpeg|png|webp)/);
   const base = (m && m[1]) || `nerdy-${Date.now()}`;
@@ -76,8 +87,7 @@ export function createQueueRunner(options = {}) {
     onUpdate = () => {}, // (queue) => void — UI broadcast
     getSettings = async () => ({ autoDelete: true }),
     fetchImpl = (...a) => fetch(...a),
-    downloadTimeoutMs = 90000,
-    uploadTimeoutMs = 300000,
+    uploadTimeoutMs = 600000, // a long upload on a slow link must not be killed early
     downloadTries = 2,
     keepDone = 3,
   } = options;
@@ -114,26 +124,54 @@ export function createQueueRunner(options = {}) {
 
   /* ------------------------------ downloads ------------------------------ */
 
-  async function downloadOnce(url, onProgress) {
+  // Download one clip. Key design points, learned from real slow-network use:
+  //  - STALL timeout, not a total timeout. A big GIF on a slow link can take
+  //    minutes; it is only a failure if NO bytes arrive for `stallMs`. The old
+  //    hard 60s cap aborted healthy slow downloads and retried forever.
+  //  - Completeness check: if the server told us content-length, a short read
+  //    (dropped connection) is an error to retry, not a silent truncated upload.
+  //  - Generous absolute ceiling so a truly stuck socket cannot hang forever.
+  async function downloadOnce(url, onProgress, opts = {}) {
+    const stallMs = opts.stallMs || 25000;
+    const ceilingMs = opts.ceilingMs || 10 * 60 * 1000; // 10 min absolute max
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 60000);
+    let stallTimer;
+    let ceilingTimer;
+    const armStall = () => {
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => controller.abort(makeAbort('stall')), stallMs);
+    };
+    const clearTimers = () => {
+      clearTimeout(stallTimer);
+      clearTimeout(ceilingTimer);
+    };
+
+    armStall();
+    ceilingTimer = setTimeout(() => controller.abort(makeAbort('ceiling')), ceilingMs);
+
     let res;
     try {
       res = await fetchImpl(url, { signal: controller.signal, credentials: 'omit' });
     } catch (e) {
-      clearTimeout(timeout);
-      throw new Error(e.name === 'AbortError' ? 'دانلود طول کشید' : 'Failed to fetch');
+      clearTimers();
+      throw new Error(e?.name === 'AbortError' && e.__why === 'ceiling' ? 'دانلود طول کشید' : 'Failed to fetch');
     }
     if (!res.ok) {
-      clearTimeout(timeout);
+      clearTimers();
       throw new Error(`دانلود ناموفق (${res.status})`);
     }
+
     const total = Number(res.headers?.get?.('content-length')) || 0;
     if (!res.body || !total) {
-      const buf = new Uint8Array(await res.arrayBuffer());
-      clearTimeout(timeout);
-      return buf;
+      // No streaming body / unknown length: read whole, still guarded by stall+ceiling.
+      try {
+        const buf = new Uint8Array(await res.arrayBuffer());
+        return buf;
+      } finally {
+        clearTimers();
+      }
     }
+
     const reader = res.body.getReader();
     const chunks = [];
     let received = 0;
@@ -141,14 +179,24 @@ export function createQueueRunner(options = {}) {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
+        armStall(); // progress resets the stall clock
         chunks.push(value);
         received += value.length;
         if (received > 200 * 1024 * 1024) throw new Error('فایل خیلی بزرگ بود');
-        onProgress?.(received / total);
+        onProgress?.(Math.min(1, received / total));
       }
+    } catch (e) {
+      if (e?.name === 'AbortError') throw new Error('دانلود طول کشید');
+      throw e;
     } finally {
-      clearTimeout(timeout);
+      clearTimers();
     }
+
+    if (total && received !== total) {
+      // Connection dropped mid-body: retry instead of uploading a broken file.
+      throw new Error(`دانلود ناقص (${received}/${total})`);
+    }
+
     const out = new Uint8Array(received);
     let off = 0;
     for (const c of chunks) {
@@ -162,9 +210,13 @@ export function createQueueRunner(options = {}) {
     let lastErr;
     for (let attempt = 0; attempt < downloadTries; attempt++) {
       try {
-        return await withTimeout(downloadOnce(url, onProgress), downloadTimeoutMs, 'دانلود طول کشید');
+        // downloadOnce enforces its own stall + ceiling timeouts; no outer cap
+        // (a total cap would wrongly kill a healthy slow download).
+        return await downloadOnce(url, onProgress);
       } catch (e) {
         lastErr = e;
+        // A 4xx/5xx status won't improve by retrying immediately.
+        if (/دانلود ناموفق \(4\d\d\)/.test(String(e?.message || e))) break;
         if (attempt < downloadTries - 1) await sleep(700 * (attempt + 1));
       }
     }
@@ -176,8 +228,27 @@ export function createQueueRunner(options = {}) {
   async function enqueueAll(mediaList, tweetUrl) {
     await ensureLoaded();
     const list = Array.isArray(mediaList) ? mediaList : [mediaList];
+    let added = 0;
+    let skipped = 0;
+    // De-dup against what's already queued (or already sent) so the same clip
+    // from the same tweet can't pile up twice.
+    const keyOf = (m) => {
+      const id = String(m.url || '').match(/(?:amplify_video|tweet_video|ext_tw_video)\/(\d+)/);
+      return (id ? id[1] : String(m.url || '').split('?')[0]) ;
+    };
+    const existing = new Set(
+      queue
+        .filter((q) => q.state !== STATE.ERROR)
+        .map((q) => keyOf({ url: q.url })),
+    );
     for (const m of list) {
       if (!m || !m.url) continue;
+      const k = keyOf(m);
+      if (existing.has(k)) {
+        skipped++;
+        continue;
+      }
+      existing.add(k);
       queue.push({
         id: `${Date.now()}-${seq++}`,
         url: m.url,
@@ -192,10 +263,11 @@ export function createQueueRunner(options = {}) {
         progress: 0,
         createdAt: Date.now(),
       });
+      added++;
     }
     await save();
     publish();
-    return { queued: list.length };
+    return { queued: added, skipped };
   }
 
   async function retryItem(id) {

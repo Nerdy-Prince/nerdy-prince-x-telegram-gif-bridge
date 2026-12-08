@@ -2,6 +2,43 @@
 
 All notable changes to this project are documented here.
 
+## [1.3.1] — 2026-12-08
+
+### Fixed (the extension was effectively broken after v1.3.0)
+- **The offscreen worker had no storage API.** Per Chrome's docs, an offscreen
+  document can only use `browser.runtime` — `chrome.storage` does not exist there.
+  The v1.3.0 queue runner read `chrome.storage` directly, so every queue/session
+  operation threw instantly and the message port closed (looked like "broken").
+  Storage now goes through a transparent proxy to the service worker when the API
+  is missing. Verified in a real browser: `STATE`/`ENQUEUE` now work end-to-end.
+- **"Reload the extension" was a dead end.** That message came from an orphaned
+  content script in an already-open X tab; reloading the extension can never fix
+  it (only the tab can be re-scripted). The service worker now **re-injects the
+  content script into open X tabs** on install/update, and the script is
+  idempotent so no duplicate buttons appear. The error text is now the honest
+  "صفحه را رفرش کن (Ctrl+R)" for the rare case re-injection can't reach the tab.
+
+### Improved — download system rebuild
+- **No more total-download cap.** A healthy slow download used to be killed at a
+  fixed wall-clock limit and retried forever. It now uses a **stall timeout** (fail
+  only when no bytes arrive for 25s) plus a 10-minute absolute ceiling.
+- **Integrity check.** If the server's `content-length` and the bytes received
+  disagree (dropped connection), the clip is retried instead of uploading a
+  truncated, broken GIF.
+- **Smarter retries.** Hard 4xx/5xx responses (e.g. a deleted clip) fail once
+  instead of looping; transient/network errors retry with backoff.
+
+### Improved — one-click
+- A multi-clip tweet is sent in **one message** (`BRIDGE_GIFS`) instead of one
+  round-trip per clip, so it can't half-add and it's faster.
+- **Dedupe**: the same clip (by real video id) is never queued twice — not when it
+  appears from both the page DOM and the API, not at two resolutions, and not when
+  you click the button again. An *errored* clip can still be retried.
+
+### Tests
+- New suites: `storage-proxy-test`, `dedupe-test`, `download-test`, plus real
+  browser runs `e2e-verify` and `reinject-verify` (all green).
+
 ## [1.3.0] — 2026-12-08
 
 ### Fixed

@@ -10,7 +10,7 @@
 // Telegram session. The side panel and service worker talk to it by message.
 
 import * as Telegram from '../lib/telegram.js';
-import { Store } from '../lib/store.js';
+import { Store, getLocal, setLocal } from '../lib/store.js';
 import { createQueueRunner } from '../lib/queue-runner.js';
 
 /* ------------------------------ queue runner ------------------------------ */
@@ -21,11 +21,12 @@ const runner = createQueueRunner({
     addGifToSaved: (bytes, filename, opts) => Telegram.addGifToSaved(bytes, filename, opts),
   },
   load: async () => {
-    const { queue } = await chrome.storage.local.get('queue');
+    // getLocal transparently proxies through the SW (offscreen has no storage).
+    const queue = await getLocal('queue', []);
     return Array.isArray(queue) ? queue : [];
   },
   persist: async (queue) => {
-    await chrome.storage.local.set({ queue: Array.isArray(queue) ? queue : [] });
+    await setLocal('queue', Array.isArray(queue) ? queue : []);
   },
   getSettings: () => Store.getSettings(),
   onUpdate: (queue) => broadcastState(queue),

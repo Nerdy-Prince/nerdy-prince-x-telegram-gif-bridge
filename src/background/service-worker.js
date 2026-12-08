@@ -56,44 +56,74 @@ async function ensureOffscreen() {
   return true;
 }
 
-// Talk to the offscreen worker. Wakes/creates it first if needed, and retries
-// briefly because createDocument can resolve before the document's script has
-// registered its listener.
-async function off(message, timeoutMs = 32000, tries = 4) {
-  let lastErr;
-  for (let i = 0; i < tries; i++) {
-    await ensureOffscreen();
+// Talk to the offscreen worker. Wakes/creates it first if needed, waits until it
+// has actually registered its listener (its 3 MB bundle takes a moment to boot),
+// and retries transient cold-start errors.
+const RETRYABLE_OFF = /Receiving end does not exist|Could not establish connection|message port closed/i;
+
+function sendToOff(message, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('OFFSCREEN_TIMEOUT'));
+    }, timeoutMs);
     try {
-      return await new Promise((resolve, reject) => {
-        let settled = false;
-        const timer = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          reject(new Error('OFFSCREEN_TIMEOUT'));
-        }, timeoutMs);
-        try {
-          chrome.runtime.sendMessage({ to: 'off', ...message }, (resp) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            const err = chrome.runtime.lastError;
-            if (err) reject(new Error(err.message || 'runtime error'));
-            else resolve(resp);
-          });
-        } catch (e) {
-          if (!settled) {
-            settled = true;
-            clearTimeout(timer);
-            reject(e);
-          }
-        }
+      chrome.runtime.sendMessage({ to: 'off', ...message }, (resp) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const err = chrome.runtime.lastError;
+        if (err) reject(new Error(err.message || 'runtime error'));
+        else resolve(resp);
       });
     } catch (e) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(e);
+      }
+    }
+  });
+}
+
+let readyPromise = null;
+
+// Wait until the offscreen worker answers PING, creating it if necessary.
+async function waitOffscreenReady(budgetMs = 12000) {
+  if (readyPromise) return readyPromise;
+  readyPromise = (async () => {
+    await ensureOffscreen();
+    const start = Date.now();
+    let delay = 60;
+    while (Date.now() - start < budgetMs) {
+      try {
+        const r = await sendToOff({ type: 'PING' }, 2500);
+        if (r && r.ok) return true;
+      } catch (e) {
+        if (!RETRYABLE_OFF.test(String(e?.message || e))) throw e;
+      }
+      await new Promise((res) => setTimeout(res, delay));
+      delay = Math.min(delay * 1.6, 500);
+    }
+    throw new Error('OFFSCREEN_NOT_READY');
+  })().finally(() => {
+    readyPromise = null;
+  });
+  return readyPromise;
+}
+
+async function off(message, timeoutMs = 32000, tries = 3) {
+  let lastErr;
+  for (let i = 0; i < tries; i++) {
+    await waitOffscreenReady();
+    try {
+      return await sendToOff(message, timeoutMs);
+    } catch (e) {
       lastErr = e;
-      // Only retry the "no listener yet" race; not a genuine timeout/handler error.
-      if (!/Receiving end does not exist|Could not establish connection/i.test(String(e?.message || e)))
-        throw e;
-      await new Promise((r) => setTimeout(r, 250 * (i + 1)));
+      if (!RETRYABLE_OFF.test(String(e?.message || e))) throw e;
+      await new Promise((r) => setTimeout(r, 200 * (i + 1)));
     }
   }
   throw lastErr;
@@ -120,12 +150,41 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
   installAlarm();
   ensureOffscreen().catch(() => {});
+  reinjectContentScripts();
 });
 
 chrome.runtime.onStartup.addListener(() => {
   installAlarm();
   ensureOffscreen().catch(() => {});
 });
+
+// When the extension is installed / reloaded / updated, any X tab that was
+// ALREADY open keeps the old, now-orphaned content script (it can no longer talk
+// to us, which is what caused "reload the extension" on every click — and
+// reloading the extension never fixes it). Re-inject into those tabs so the
+// button works again without the user having to refresh or reopen anything.
+async function reinjectContentScripts() {
+  try {
+    const tabs = await chrome.tabs.query({
+      url: ['https://x.com/*', 'https://twitter.com/*'],
+    });
+    for (const tab of tabs) {
+      if (tab.id == null) continue;
+      try {
+        await chrome.scripting.insertCSS({ target: { tabId: tab.id }, files: ['content/x.css'] });
+      } catch {
+        /* css may already be present — fine */
+      }
+      try {
+        await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content/x.js'] });
+      } catch {
+        /* tab may be discarded/loading — fine */
+      }
+    }
+  } catch {
+    /* no permission / no tabs — ignore */
+  }
+}
 
 chrome.alarms.onAlarm.addListener((a) => {
   if (a.name === KEEP_ALIVE_ALARM) heartbeat();
@@ -166,11 +225,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   try {
     if (!msg || typeof msg !== 'object') return false;
 
+    // Storage proxy for the offscreen worker, which only has the runtime API.
+    if (msg.to === 'sw' && msg.type === 'STORE') {
+      handleStore(msg)
+        .then((value) => sendResponse({ ok: true, value }))
+        .catch((e) => sendResponse({ ok: false, error: String(e?.message || e) }));
+      return true;
+    }
+
     // Broadcasts to/from the offscreen worker are not ours to answer.
     if (msg.to === 'panel' || msg.to === 'off') return false;
 
     if (msg.type === 'BRIDGE_GIF') {
-      handleBridgeGif(msg.payload, sender)
+      handleBridgeGif(msg.payload ? [msg.payload] : [], sender)
+        .then((r) => sendResponse(r))
+        .catch((e) => sendResponse({ ok: false, error: String(e?.message || e) }));
+      return true;
+    }
+
+    if (msg.type === 'BRIDGE_GIFS') {
+      handleBridgeGif(Array.isArray(msg.payloads) ? msg.payloads : [], sender)
         .then((r) => sendResponse(r))
         .catch((e) => sendResponse({ ok: false, error: String(e?.message || e) }));
       return true;
@@ -217,18 +291,41 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return false;
 });
 
-async function handleBridgeGif(payload, sender) {
-  if (!payload || !payload.url) return { ok: false, error: 'NO_URL' };
+async function handleStore({ op, key, value }) {
+  const s = chrome.storage.local;
+  if (op === 'get') {
+    if (key == null) return await s.get(null);
+    const obj = await s.get(key);
+    return obj[key];
+  }
+  if (op === 'set') {
+    await s.set({ [key]: value });
+    return true;
+  }
+  if (op === 'remove') {
+    await s.remove(key);
+    return true;
+  }
+  if (op === 'clear') {
+    await s.clear();
+    return true;
+  }
+  throw new Error('BAD_STORE_OP');
+}
 
-  const item = {
-    url: payload.url,
-    poster: payload.poster || '',
-    width: payload.width || null,
-    height: payload.height || null,
-    filename: payload.filename || `nerdy-${Date.now()}.mp4`,
-    tweetId: payload.tweetId || null,
-    type: payload.type || 'video',
-  };
+async function handleBridgeGif(payloads, sender) {
+  const list0 = (Array.isArray(payloads) ? payloads : []).filter((p) => p && p.url);
+  if (!list0.length) return { ok: false, error: 'NO_URL' };
+
+  const items = list0.map((p) => ({
+    url: p.url,
+    poster: p.poster || '',
+    width: p.width || null,
+    height: p.height || null,
+    filename: p.filename || `nerdy-${Date.now()}.mp4`,
+    tweetId: p.tweetId || null,
+    type: p.type || 'video',
+  }));
 
   // Open the side panel first so the user sees progress (best-effort).
   try {
@@ -239,12 +336,13 @@ async function handleBridgeGif(payload, sender) {
     /* ignore */
   }
 
-  const resp = await off({ type: 'ENQUEUE', items: [item] }, 10000).catch((e) => ({
+  const resp = await off({ type: 'ENQUEUE', items }, 20000).catch((e) => ({
     ok: false,
     error: String(e?.message || e),
   }));
   notifyPanel();
-  return resp?.ok === false ? resp : { ok: true, id: item.filename };
+  if (resp?.ok === false) return resp;
+  return { ok: true, queued: items.length, id: items[0].filename };
 }
 
 // Best-effort notification to an open side panel. Never rejects.

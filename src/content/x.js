@@ -1,19 +1,32 @@
 // Content script for x.com / twitter.com.
 //
-// - Injects an "add to Telegram" button under every tweet that contains a video
-//   or an animated GIF (detected via the player OR the GIF thumbnail).
-// - Harvests real video.twimg.com URLs straight from the DOM.
-// - Uses a resilient message bridge with timeout + lastError handling.
-// - The button is re-usable: it can be retried after an error and re-sent after
-//   a success.
+// - Injects an "add to Telegram" button under every tweet with a video / GIF.
+// - Harvests real video.twimg.com URLs straight from the DOM (most reliable).
+// - Resilient messaging with timeout + lastError handling.
+// - The button is re-usable and never becomes a dead end.
+//
+// NOTE on reloads: when the extension is reloaded, the copy of THIS script still
+// running in an already-open X tab is orphaned ("Extension context invalidated")
+// and cannot talk to the new extension — no amount of reloading the extension
+// fixes that. Only refreshing the X tab injects the fresh script. So when we see
+// that error we say exactly that, and we try to re-inject ourselves if we can.
 
 const BTN_CLASS = 'np-bridge-btn';
 const HOLDER_CLASS = 'np-bridge-holder';
 const seen = new WeakSet();
 
+// Guard against double injection (the service worker re-injects into open tabs
+// after a reload). Without this, each re-inject would add a second button.
+if (globalThis.__npBridgeLoaded) {
+  // already running in this tab's isolated world — do nothing.
+} else {
+  globalThis.__npBridgeLoaded = true;
+  startBridge();
+}
+
+function startBridge() {
+
 /* ------------------------------ messaging ------------------------------ */
-// Callback-based sendMessage so a closed port / missing listener becomes a
-// catchable error instead of a silent hang, with a hard timeout.
 function sendMsg(message, timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -32,6 +45,7 @@ function sendMsg(message, timeoutMs = 30000) {
         else resolve(resp);
       });
     } catch (e) {
+      // chrome.runtime.sendMessage throws synchronously once the context dies.
       if (!settled) {
         settled = true;
         clearTimeout(timer);
@@ -41,6 +55,8 @@ function sendMsg(message, timeoutMs = 30000) {
   });
 }
 
+const CONTEXT_DEAD = /context invalidated|Extension context|message port closed|Receiving end does not exist/i;
+
 async function sendMsgRetry(message, tries = 2, timeoutMs = 30000) {
   let lastErr;
   for (let i = 0; i < tries; i++) {
@@ -48,7 +64,8 @@ async function sendMsgRetry(message, tries = 2, timeoutMs = 30000) {
       return await sendMsg(message, timeoutMs);
     } catch (e) {
       lastErr = e;
-      if (/context invalidated/i.test(e.message || '')) throw e; // extension reloaded
+      // A dead context will never recover by retrying — surface it immediately.
+      if (CONTEXT_DEAD.test(String(e?.message || e))) throw e;
       await new Promise((r) => setTimeout(r, 400));
     }
   }
@@ -68,7 +85,6 @@ function tweetUrlOf(article) {
   }
 }
 
-// X marks GIF posters with "tweet_video_thumb" in the image URL.
 function hasAnimatedThumb(article) {
   return !!article.querySelector(
     'img[src*="tweet_video_thumb"], img[src*="amplify_video_thumb"]',
@@ -85,7 +101,6 @@ function mediaAnchorOf(article) {
   );
 }
 
-// Pull every video.twimg.com URL out of this tweet's <video> elements.
 function domCandidatesOf(article) {
   const out = [];
   const seenUrls = new Set();
@@ -97,9 +112,7 @@ function domCandidatesOf(article) {
     add(v.getAttribute('src'));
     add(v.src);
     add(v.currentSrc);
-    v.querySelectorAll('source').forEach((s) => {
-      add(s.getAttribute('src'));
-    });
+    v.querySelectorAll('source').forEach((s) => add(s.getAttribute('src')));
     for (const u of cands) {
       if (!/video\.twimg\.com/.test(u) || seenUrls.has(u)) continue;
       seenUrls.add(u);
@@ -153,15 +166,18 @@ function setDone(btn, text) {
   btn.classList.add('np-done');
   btn.disabled = false;
   btn.querySelector('.np-text').textContent = text;
-  // Let the user send the same gif again later.
   setTimeout(() => resetButton(btn), 4000);
 }
 
 function setError(btn, text) {
   btn.classList.remove('np-busy', 'np-done');
   btn.classList.add('np-err');
-  btn.disabled = false; // actionable again
+  btn.disabled = false; // always actionable again
   btn.querySelector('.np-text').textContent = text;
+  setTimeout(() => {
+    // Don't leave a scary error forever; let it breathe back to normal.
+    if (btn.classList.contains('np-err')) resetButton(btn);
+  }, 6000);
 }
 
 async function addToTelegram(btn) {
@@ -171,44 +187,61 @@ async function addToTelegram(btn) {
     setError(btn, 'توییت پیدا نشد');
     return;
   }
+  const tweetId = (tweetUrl.match(/status\/(\d+)/) || [])[1];
 
   setBusy(btn, 'در حال خواندن…');
   const domCandidates = article ? domCandidatesOf(article) : [];
 
+  let media;
   try {
-    const media = await sendMsgRetry({
+    media = await sendMsgRetry({
       type: 'EXTRACT_TWEET',
       tweetUrl,
       domCandidates,
-      tweetId: (tweetUrl.match(/status\/(\d+)/) || [])[1],
+      tweetId,
     });
+  } catch (err) {
+    handleErr(btn, err);
+    return;
+  }
 
-    if (!Array.isArray(media) || !media.length) {
-      setError(btn, 'گیفی پیدا نشد');
+  if (!Array.isArray(media) || !media.length) {
+    setError(btn, 'گیفی پیدا نشد');
+    return;
+  }
+
+  setBusy(btn, 'در حال افزودن…');
+  // Send the whole batch in ONE message so the queue add is atomic and we don't
+  // pay a round-trip per clip (and can't half-add a multi-clip tweet).
+  try {
+    const resp = await sendMsgRetry({
+      type: 'BRIDGE_GIFS',
+      payloads: media.map((m) => ({
+        ...m,
+        tweetId: m.tweetId || tweetId || null,
+        filename: `nerdy-${m.tweetId || tweetId || Date.now()}-${m.type}.mp4`,
+      })),
+    });
+    if (resp && resp.ok === false) {
+      setError(btn, 'افزودن نشد — دوباره بزن');
       return;
     }
-
-    setBusy(btn, 'در حال افزودن…');
-    for (const m of media) {
-      await sendMsgRetry({
-        type: 'BRIDGE_GIF',
-        payload: {
-          ...m,
-          tweetId: m.tweetId || (tweetUrl.match(/status\/(\d+)/) || [])[1] || null,
-          filename: `nerdy-${m.tweetId || Date.now()}-${m.type}.mp4`,
-        },
-      });
-    }
-    setDone(btn, 'به صف اضافه شد ✓');
+    const n = resp?.queued ?? media.length;
+    setDone(btn, n > 1 ? `${n} گیف به صف اضافه شد ✓` : 'به صف اضافه شد ✓');
   } catch (err) {
-    const msg = String(err?.message || err);
-    if (/context invalidated/i.test(msg)) {
-      setError(btn, 'اکستنشن را دوباره لود کن');
-    } else if (/TIMEOUT|port closed|receiving end/i.test(msg)) {
-      setError(btn, 'ارتباط قطع شد — دوباره بزن');
-    } else {
-      setError(btn, 'خطا — دوباره بزن');
-    }
+    handleErr(btn, err);
+  }
+}
+
+function handleErr(btn, err) {
+  const msg = String(err?.message || err);
+  if (/context invalidated|Extension context/i.test(msg)) {
+    // Reloading the extension can't fix an orphaned tab script; only a refresh can.
+    setError(btn, 'صفحه را رفرش کن (Ctrl+R)');
+  } else if (/TIMEOUT|message port closed|Receiving end/i.test(msg)) {
+    setError(btn, 'ارتباط برقرار نشد — دوباره بزن');
+  } else {
+    setError(btn, 'خطا — دوباره بزن');
   }
 }
 
@@ -258,3 +291,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   return false;
 });
+
+// A tiny liveness ping so the panel/SW can tell whether the tab script is live.
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg?.type === 'NP_PING') {
+    sendResponse({ ok: true });
+    return false;
+  }
+  return false;
+});
+
+} // end startBridge()

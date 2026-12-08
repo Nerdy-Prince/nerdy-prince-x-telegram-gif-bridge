@@ -176,24 +176,32 @@ export async function extractMediaFromTweet(tweetUrl, opts = {}) {
     }
   }
 
-  // De-dup by a stable media key (video id + resolution), so the same clip from
-  // the DOM (?tag=29) and syndication (no query) collapse into one, while we
-  // still keep distinct resolutions. Prefer gifs, then DOM (highest fidelity).
-  const keyOf = (u) => {
-    const s = String(u).split('?')[0];
-    const idm = s.match(/(?:amplify_video|tweet_video|ext_tw_video)\/(\d+)/);
-    const res = s.match(/\/(\d+x\d+)\//);
-    return (idm ? idm[1] : s) + '|' + (res ? res[1] : '');
+  // De-dup by the actual video id, so the same clip from the DOM (a different
+  // resolution/variant) and syndication collapses into ONE entry. Without this
+  // one click queued the same GIF two or three times. Among copies of the same
+  // video we keep the best: prefer a real gif, then the DOM source, then the
+  // highest resolution.
+  const videoIdOf = (u) => {
+    const m = String(u).match(/(?:amplify_video|tweet_video|ext_tw_video)\/(\d+)/);
+    return m ? m[1] : null;
+  };
+  const resOf = (u) => {
+    const m = String(u).match(/\/(\d+)x(\d+)\//);
+    return m ? parseInt(m[1], 10) * parseInt(m[2], 10) : 0;
   };
   const srcPriority = { dom: 3, syndication: 2, fxtwitter: 1 };
+  const score = (m) =>
+    (m.type === 'gif' ? 100 : 0) +
+    (srcPriority[m.source] || 0) * 10 +
+    Math.min(9, Math.log10(1 + resOf(m.url)));
+
   const byKey = new Map();
   for (const m of results) {
     if (!m || !m.url) continue;
-    const k = keyOf(m.url);
+    // group by video id when we can read one; otherwise by resolution-less URL
+    const k = videoIdOf(m.url) || String(m.url).split('?')[0];
     const prev = byKey.get(k);
-    if (!prev || (srcPriority[m.source] || 0) > (srcPriority[prev.source] || 0)) {
-      byKey.set(k, m);
-    }
+    if (!prev || score(m) > score(prev)) byKey.set(k, m);
   }
   const media = [...byKey.values()];
   media.sort((a, b) => (a.type === 'gif' ? -1 : 1) - (b.type === 'gif' ? -1 : 1));
