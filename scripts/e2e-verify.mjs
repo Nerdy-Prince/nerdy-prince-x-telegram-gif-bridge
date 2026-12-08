@@ -1,6 +1,8 @@
 import { chromium } from 'playwright-core';
 import { join } from 'node:path'; import { existsSync, rmSync, mkdirSync } from 'node:fs'; import os from 'node:os';
-const EXT = '/home/nerdy-prince/Documents/Default Project/nerdy-gif-bridge/dist';
+import { fileURLToPath } from 'node:url';
+import { dirname } from 'node:path';
+const EXT = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 const PROFILE='/tmp/np-e2e-final';
 const chromePath=[join(os.homedir(),'.cache/ms-playwright/chromium-1255/chrome-linux64/chrome')].find(existsSync);
 rmSync(PROFILE,{recursive:true,force:true}); mkdirSync(PROFILE,{recursive:true});
