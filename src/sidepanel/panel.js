@@ -1,7 +1,8 @@
-// Side panel controller — the brain of the UI.
-import * as Telegram from '../lib/telegram.js';
-import { Store } from '../lib/store.js';
-import { extractMediaFromTweet } from '../lib/x-extract.js';
+// Side panel controller — a thin VIEW.
+//
+// All the real work (Telegram session, downloading, uploading, the queue) lives
+// in the persistent offscreen worker so it keeps running with the panel closed.
+// This file only renders state and forwards user actions as messages.
 
 const $ = (id) => document.getElementById(id);
 const views = ['welcome', 'creds', 'login', 'hub'];
@@ -23,28 +24,46 @@ function toast(msg, kind = '') {
   }, 3800);
 }
 
-/* --------------------------- queue store --------------------------- */
+/* ------------------------- messaging to worker ------------------------- */
+// Send a command to the offscreen worker (routed through the service worker).
+// Never hangs: callback + timeout, like the content script uses.
+function call(type, extra = {}, timeoutMs = 30000) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('TIMEOUT'));
+    }, timeoutMs);
+    try {
+      chrome.runtime.sendMessage({ type, ...extra }, (resp) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const err = chrome.runtime.lastError;
+        if (err) reject(new Error(err.message || 'runtime error'));
+        else if (resp && resp.ok === false) reject(new Error(resp.message || resp.error || 'error'));
+        else resolve(resp);
+      });
+    } catch (e) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(e);
+      }
+    }
+  });
+}
+
+/* --------------------------- queue render --------------------------- */
 let queue = [];
-let processing = false;
 
-async function loadQueue() {
-  const { queue: q } = await chrome.storage.local.get('queue');
-  queue = Array.isArray(q) ? q : [];
-  renderQueue();
-}
-
-async function saveQueue() {
-  await chrome.storage.local.set({ queue });
-}
-
-// Sort so active work is on top and finished items fall to the bottom, then by
-// recency. This keeps the list tidy and keeps what you're actually doing visible.
 const STATE_ORDER = { working: 0, pending: 1, error: 2, done: 3 };
 function sortedQueue() {
   return [...queue].sort((a, b) => {
     const s = (STATE_ORDER[a.state] ?? 9) - (STATE_ORDER[b.state] ?? 9);
     if (s !== 0) return s;
-    return (b.createdAt || 0) - (a.createdAt || 0); // newest first within a group
+    return (b.createdAt || 0) - (a.createdAt || 0);
   });
 }
 
@@ -53,7 +72,6 @@ function renderQueue() {
   const doneCount = queue.filter((q) => q.state === 'done').length;
   const activeCount = queue.length - doneCount;
 
-  // toolbar: count + "clear finished"
   const bar = $('queue-toolbar');
   if (bar) {
     bar.hidden = queue.length === 0;
@@ -69,7 +87,6 @@ function renderQueue() {
   const items = sortedQueue();
   let lastGroup = null;
   items.forEach((item) => {
-    // a small separator before the finished section
     const group = item.state === 'done' ? 'done' : 'active';
     if (group === 'done' && lastGroup !== 'done') {
       const sep = document.createElement('li');
@@ -103,8 +120,8 @@ function renderQueue() {
         <button class="q-remove" title="حذف">✕</button>
       </div>`;
     wirePreview(li);
-    li.querySelector('.q-retry')?.addEventListener('click', () => retryItem(item.id));
-    li.querySelector('.q-remove').addEventListener('click', () => removeItem(item.id));
+    li.querySelector('.q-retry')?.addEventListener('click', () => call('RETRY', { id: item.id }).catch(() => {}));
+    li.querySelector('.q-remove').addEventListener('click', () => call('REMOVE', { id: item.id }).catch(() => {}));
     list.appendChild(li);
   });
 }
@@ -142,84 +159,45 @@ function wirePreview(li) {
 }
 
 function stateLabel(s) {
-  return (
-    { pending: 'در صف', working: 'در حال ارسال', done: '✓', error: 'خطا' }[s] || s
-  );
+  return { pending: 'در صف', working: 'در حال ارسال', done: '✓', error: 'خطا' }[s] || s;
 }
 
-function updateItem(id, patch) {
-  const it = queue.find((x) => x.id === id);
-  if (!it) return;
-  Object.assign(it, patch);
-  renderQueue();
-}
-
-async function retryItem(id) {
-  const it = queue.find((x) => x.id === id);
-  if (!it) return;
-  Object.assign(it, { state: 'pending', progress: 0, detail: 'آمادهٔ تلاش مجدد' });
-  await saveQueue();
-  renderQueue();
-  processQueue();
-}
-
-async function removeItem(id) {
-  queue = queue.filter((x) => x.id !== id);
-  await saveQueue();
-  renderQueue();
-}
-
-async function clearDone() {
-  queue = queue.filter((x) => x.state !== 'done');
-  await saveQueue();
-  renderQueue();
-}
-
-// Keep the finished list from piling up: after each successful add we retain at
-// most the newest few "done" items, pruning older ones automatically.
-async function pruneDone(keep = 3) {
-  const done = queue.filter((x) => x.state === 'done');
-  if (done.length <= keep) return;
-  const keepIds = new Set(
-    done.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, keep).map((x) => x.id),
-  );
-  const before = queue.length;
-  queue = queue.filter((x) => x.state !== 'done' || keepIds.has(x.id));
-  if (queue.length !== before) await saveQueue();
+async function refreshQueue() {
+  try {
+    const r = await call('STATE');
+    if (Array.isArray(r?.queue)) {
+      queue = r.queue;
+      renderQueue();
+    }
+  } catch {
+    /* keep last known */
+  }
 }
 
 /* ----------------------------- routing ----------------------------- */
 // Called at boot: figures out where the user actually is in the flow.
-// If a session was saved before, we optimistically show the hub immediately so
-// the panel never flashes the login screen while we re-check over the network.
 async function route() {
-  const creds = await Store.getCredentials();
+  const creds = await getCreds();
   if (!creds?.apiId || !creds?.apiHash) return show('welcome');
 
-  const savedSession = await Store.getSession();
-  const savedMe = await Store.getMe();
-
-  // Saved session present → show the hub right away; verify quietly in the
-  // background and only fall back to login if the session is truly dead.
-  if (savedSession && savedMe) {
-    renderAccount(savedMe);
+  const me = await getMe();
+  if (me) {
+    renderAccount(me);
     show('hub');
     refreshCount();
     try {
-      const ok = await Telegram.isAuthorized();
-      if (!ok) show('login');
+      const r = await call('IS_AUTHORIZED');
+      if (r && r.authorized === false) show('login');
     } catch {
       // Network hiccup — keep the hub, don't bounce the user to login.
     }
     return;
   }
 
-  // No saved session: we genuinely need to sign in.
   try {
-    const ok = await Telegram.isAuthorized();
-    if (ok) {
-      const me = await Store.getMe();
-      renderAccount(me);
+    const r = await call('IS_AUTHORIZED');
+    if (r?.authorized) {
+      renderAccount(await getMe());
       show('hub');
       refreshCount();
     } else {
@@ -230,14 +208,22 @@ async function route() {
   }
 }
 
-// Called by the "let's start" button: advances one step from wherever we are.
 async function startWizard() {
-  const creds = await Store.getCredentials();
+  const creds = await getCreds();
   if (!creds?.apiId || !creds?.apiHash) {
     prefillCreds(creds);
     return show('creds');
   }
   await route();
+}
+
+/* ------------------- local reads (shared chrome.storage) ------------------ */
+const KEYS = { CREDENTIALS: 'tg_credentials', ME: 'tg_me' };
+async function getCreds() {
+  return (await chrome.storage.local.get(KEYS.CREDENTIALS))[KEYS.CREDENTIALS] || null;
+}
+async function getMe() {
+  return (await chrome.storage.local.get(KEYS.ME))[KEYS.ME] || null;
 }
 
 function prefillCreds(creds) {
@@ -255,8 +241,13 @@ function renderAccount(me) {
 }
 
 async function refreshCount() {
-  const n = await Telegram.getSavedGifCount();
-  $('gif-count').textContent = n == null ? '—' : n.toLocaleString('fa');
+  try {
+    const r = await call('GET_COUNT');
+    $('gif-count').textContent =
+      r?.count == null ? '—' : Number(r.count).toLocaleString('fa');
+  } catch {
+    $('gif-count').textContent = '—';
+  }
 }
 
 /* --------------------------- credentials --------------------------- */
@@ -279,7 +270,6 @@ document.querySelectorAll('[data-act="highlight"]').forEach((btn) => {
   btn.addEventListener('click', async () => {
     const target = btn.dataset.target;
     markGuide(target);
-    // Ask the content script on the my.telegram.org tab to spotlight the area.
     const [tab] = await chrome.tabs.query({ url: 'https://my.telegram.org/*' });
     if (tab) {
       chrome.tabs.sendMessage(tab.id, { type: 'HIGHLIGHT', target }).catch(() => {});
@@ -306,7 +296,7 @@ $('btn-save-creds').onclick = async () => {
   }
   st.className = 'status ok';
   st.textContent = 'ذخیره شد ✓';
-  await Store.saveCredentials({ apiId, apiHash });
+  await chrome.storage.local.set({ [KEYS.CREDENTIALS]: { apiId, apiHash } });
   setTimeout(() => show('login'), 450);
 };
 
@@ -322,12 +312,12 @@ $('btn-sendcode').onclick = async () => {
   st.className = 'status busy';
   st.textContent = 'در حال ارسال کد…';
   try {
-    const { isCodeViaApp } = await Telegram.sendLoginCode(phone);
+    const { isCodeViaApp } = await call('SEND_CODE', { phone });
     $('ls-phone').hidden = true;
     $('ls-code').hidden = false;
     $('code-hint').textContent = isCodeViaApp
       ? 'کد به‌صورت پیام داخل خود تلگرام برایت آمد.'
-      : 'کد از طریق پیامک برایت ارسال شد.';
+      : 'کد از طریق پیام‌کوتاه برایت ارسال شد.';
   } catch (e) {
     st.className = 'status err';
     st.textContent = prettyError(e);
@@ -346,10 +336,10 @@ $('btn-submitcode').onclick = async () => {
   st.className = 'status busy';
   st.textContent = 'در حال بررسی…';
   try {
-    const me = await Telegram.submitLoginCode(code);
+    const { me } = await call('SUBMIT_CODE', { code });
     await onLoggedIn(me);
   } catch (e) {
-    if (e.code === 'NEED_PASSWORD') {
+    if (/NEED_PASSWORD/.test(String(e.message || ''))) {
       $('ls-code').hidden = true;
       $('ls-password').hidden = false;
       st.textContent = '';
@@ -366,7 +356,7 @@ $('btn-submitpassword').onclick = async () => {
   st.className = 'status busy';
   st.textContent = 'در حال ورود…';
   try {
-    const me = await Telegram.submitPassword(pwd);
+    const { me } = await call('SUBMIT_PASSWORD', { password: pwd });
     await onLoggedIn(me);
   } catch (e) {
     st.className = 'status err';
@@ -379,12 +369,13 @@ async function onLoggedIn(me) {
   toast('به تلگرام وصل شدی ✅', 'ok');
   show('hub');
   refreshCount();
-  processQueue();
+  await refreshQueue();
+  call('RUN').catch(() => {});
 }
 
 /* ------------------------------- hub ------------------------------- */
 $('btn-open-x').onclick = () => chrome.tabs.create({ url: 'https://x.com/home' });
-$('btn-clear-done').onclick = () => clearDone();
+$('btn-clear-done').onclick = () => call('CLEAR_DONE').catch(() => {});
 
 $('btn-add-url').onclick = () => addByUrl($('inp-tweeturl').value.trim());
 $('inp-tweeturl').addEventListener('keydown', (e) => {
@@ -397,8 +388,6 @@ async function addByUrl(url) {
     toast('لینک توییت معتبر نیست', 'err');
     return;
   }
-  // If the user has an X tab open, harvest real video URLs from its DOM first —
-  // that is by far the most reliable source.
   let domCandidates = [];
   try {
     const [tab] = await chrome.tabs.query({ url: ['https://x.com/*', 'https://twitter.com/*'] });
@@ -410,19 +399,28 @@ async function addByUrl(url) {
     /* no X tab open — fine */
   }
 
-  const media = await extractMediaFromTweet(url, { domCandidates });
-  if (!media.length) {
+  let media = [];
+  try {
+    media = await chrome.runtime.sendMessage({
+      type: 'EXTRACT_TWEET',
+      tweetUrl: url,
+      domCandidates,
+    });
+  } catch {
+    /* ignore */
+  }
+  if (!Array.isArray(media) || !media.length) {
     toast('گیفی در این توییت پیدا نشد', 'err');
     return;
   }
-  for (const m of media) enqueue(m, url);
+  await call('ENQUEUE', { items: media, tweetUrl: url }).catch((e) => toast(prettyError(e), 'err'));
   $('inp-tweeturl').value = '';
-  processQueue();
+  await refreshQueue();
 }
 
 $('btn-logout').onclick = async () => {
   if (!confirm('از اکانت تلگرام خارج می‌شوی. مطمئنی؟')) return;
-  await Telegram.logout();
+  await call('LOGOUT').catch(() => {});
   show('welcome');
   toast('خارج شدی');
 };
@@ -435,178 +433,36 @@ $('btn-reset').onclick = async () => {
 
 // settings
 (async function initSettings() {
-  const s = await Store.getSettings();
+  const s = (await chrome.storage.local.get('settings')).settings || {};
   $('opt-autodelete').checked = s.autoDelete !== false;
 })();
 $('opt-autodelete').onchange = async () => {
-  const s = await Store.getSettings();
+  const s = (await chrome.storage.local.get('settings')).settings || {};
   s.autoDelete = $('opt-autodelete').checked;
-  await Store.saveSettings(s);
+  await chrome.storage.local.set({ settings: s });
 };
 $('opt-autoclose').onchange = async () => {
-  const s = await Store.getSettings();
+  const s = (await chrome.storage.local.get('settings')).settings || {};
   s.autoClose = $('opt-autoclose').checked;
-  await Store.saveSettings(s);
+  await chrome.storage.local.set({ settings: s });
 };
-
-/* ----------------------------- queueing ---------------------------- */
-let seq = 0;
-async function enqueue(media, tweetUrl) {
-  const id = `${Date.now()}-${seq++}`;
-  const filename = pickFilename(media.url, media.type);
-  queue.push({
-    id,
-    url: media.url,
-    poster: media.poster,
-    width: media.width,
-    height: media.height,
-    filename,
-    tweetId: media.tweetId,
-    label: media.type === 'gif' ? 'گیف X' : 'ویدیو X',
-    detail: `${media.width || '?'}×${media.height || '?'}`,
-    state: 'pending',
-    progress: 0,
-    createdAt: Date.now(),
-  });
-  await saveQueue();
-  renderQueue();
-}
-
-function pickFilename(url, type) {
-  const ext = type === 'gif' ? 'mp4' : 'mp4';
-  const m = url.match(/\/([^/?]+)\.(mp4|m3u8|jpg)/);
-  const base = (m && m[1]) || 'nerdy-' + Date.now();
-  return `${base.slice(0, 40)}.${ext}`;
-}
-
-async function processQueue() {
-  if (processing) return;
-  // Anything left mid-flight from a previous session is retryable, not stuck.
-  let repaired = false;
-  for (const it of queue) {
-    if (it.state === 'working') {
-      Object.assign(it, { state: 'pending', detail: 'آمادهٔ تلاش مجدد' });
-      repaired = true;
-    }
-  }
-  if (repaired) await saveQueue();
-
-  processing = true;
-  try {
-    for (const item of queue) {
-      if (item.state === 'done' || item.state === 'working') continue;
-      if (!(await Telegram.isAuthorized())) {
-        updateItem(item.id, { state: 'pending', detail: 'منتظر ورود به تلگرام' });
-        processing = false;
-        return;
-      }
-      updateItem(item.id, { state: 'working', detail: 'دریافت از X…' });
-      try {
-        const bytes = await downloadBytes(item.url, (p) =>
-          updateItem(item.id, { progress: p * 0.35, detail: `دریافت ${Math.round(p * 100)}%` }),
-        );
-        updateItem(item.id, { detail: 'آپلود به تلگرام…' });
-        const res = await Telegram.addGifToSaved(bytes, item.filename, {
-          width: item.width,
-          height: item.height,
-          onProgress: (p) =>
-            updateItem(item.id, {
-              progress: 0.35 + p * 0.65,
-              detail: `آپلود ${Math.round(p * 100)}%`,
-            }),
-        });
-        updateItem(item.id, {
-          state: 'done',
-          progress: 1,
-          detail: res?.strippedAudio ? 'گیف شد (صدا حذف شد)' : 'به ذخیره‌شده‌ها اضافه شد',
-        });
-      } catch (e) {
-        updateItem(item.id, { state: 'error', detail: prettyError(e) });
-      }
-      await saveQueue();
-    }
-    const doneCount = queue.filter((q) => q.state === 'done').length;
-    if (doneCount) refreshCount();
-    // Keep the finished list from piling up.
-    await pruneDone(3);
-    renderQueue();
-    const s = await Store.getSettings();
-    if (s.autoClose && queue.length && queue.every((q) => q.state === 'done')) {
-      setTimeout(() => window.close(), 1500);
-    }
-  } finally {
-    processing = false;
-  }
-}
-
-// Download with a timeout, one retry, and graceful limits.
-async function downloadBytes(url, onProgress) {
-  let lastErr;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      return await downloadOnce(url, onProgress);
-    } catch (e) {
-      lastErr = e;
-      await new Promise((r) => setTimeout(r, 500));
-    }
-  }
-  throw lastErr;
-}
-
-async function downloadOnce(url, onProgress) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 60000);
-  let res;
-  try {
-    res = await fetch(url, { signal: controller.signal, credentials: 'omit' });
-  } catch (e) {
-    clearTimeout(timeout);
-    throw new Error(e.name === 'AbortError' ? 'دانلود طول کشید' : 'دانلود ناموفق');
-  }
-  if (!res.ok) {
-    clearTimeout(timeout);
-    throw new Error(`دانلود ناموفق (${res.status})`);
-  }
-  const total = Number(res.headers.get('content-length')) || 0;
-  if (!res.body || !total) {
-    const buf = new Uint8Array(await res.arrayBuffer());
-    clearTimeout(timeout);
-    return buf;
-  }
-  const reader = res.body.getReader();
-  const chunks = [];
-  let received = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      received += value.length;
-      if (received > 200 * 1024 * 1024) throw new Error('فایل خیلی بزرگ بود');
-      onProgress?.(received / total);
-    }
-  } finally {
-    clearTimeout(timeout);
-  }
-  const out = new Uint8Array(received);
-  let off = 0;
-  for (const c of chunks) {
-    out.set(c, off);
-    off += c.length;
-  }
-  return out;
-}
 
 /* --------------------------- live updates -------------------------- */
 chrome.runtime.onMessage.addListener((msg) => {
-  if (msg?.type === 'QUEUE_ADDED') {
-    loadQueue().then(processQueue);
+  if (!msg) return;
+  if (msg.to && msg.to !== 'panel') return;
+  if (msg.type === 'STATE' && Array.isArray(msg.queue)) {
+    queue = msg.queue;
+    renderQueue();
+    if (queue.some((q) => q.state === 'done')) refreshCount();
+  } else if (msg.type === 'QUEUE_ADDED') {
+    refreshQueue();
   }
 });
 
 /* ------------------------------ errors ----------------------------- */
 function prettyError(e) {
-  const m = e?.errorMessage || e?.message || String(e);
+  const m = String(e?.errorMessage || e?.message || e || '');
   const map = {
     NO_CREDENTIALS: 'اول کلیدهای API را وارد کن.',
     NOT_AUTHORIZED: 'ابتدا وارد اکانت شو.',
@@ -620,6 +476,8 @@ function prettyError(e) {
     FILE_PARTS_INVALID: 'فایل ناقص ارسال شد؛ دوباره تلاش کن.',
     VIDEO_FILE_INVALID: 'فرمت ویدیو برای تلگرام قابل خواندن نبود.',
     MEDIA_EMPTY: 'فایل خالی یا ناقص بود.',
+    OFFSCREEN_TIMEOUT: 'ورکر پس‌زمینه پاسخ نداد؛ دوباره تلاش کن.',
+    TIMEOUT: 'ارتباط با ورکر قطع شد؛ دوباره تلاش کن.',
   };
   for (const k of Object.keys(map)) if (m.includes(k)) return map[k];
   return m.replace(/^.*?: /, '').slice(0, 90);
@@ -627,8 +485,11 @@ function prettyError(e) {
 
 /* ------------------------------ boot ------------------------------- */
 (async function boot() {
-  await loadQueue();
+  // Ask the service worker to spin up the offscreen worker right away.
+  chrome.runtime.sendMessage({ type: 'ENSURE_OFFSCREEN' }).catch(() => {});
+  await refreshQueue();
   await route();
-  // If we came here because the user clicked an X gif, start processing.
-  if (queue.some((q) => q.state === 'pending')) processQueue();
+  // Nudge the queue in case items are waiting (the offscreen worker also does
+  // this on its own, so this is just a fast path when the panel is the opener).
+  call('RUN').catch(() => {});
 })();

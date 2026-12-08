@@ -1,6 +1,9 @@
-// Execute the REAL built service worker under a chrome.* stub and verify the
-// message handlers respond (never hang), including the notifyPanel self-message
-// that previously could drop the reply.
+// Execute the REAL built service worker under a chrome.* stub and verify:
+//   - it registers a message listener,
+//   - it routes panel commands to the offscreen worker (creating it first),
+//   - BRIDGE_GIF enqueues via offscreen and always answers (never hangs),
+//   - EXTRACT_TWEET still works,
+//   - unknown/foreign messages return false (no hang).
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 
@@ -8,34 +11,54 @@ const code = readFileSync('dist/background/service-worker.js', 'utf8');
 
 // ---- chrome stub ----
 const listeners = [];
-const storage = {};
-let sendMessageCalls = 0;
-let notifyThrew = false;
+let offscreenCreated = 0;
+let offscreenExists = false;
+const offMessages = []; // messages delivered to the "offscreen worker"
 
 const chrome = {
   runtime: {
+    id: 'test',
     onInstalled: { addListener() {} },
+    onStartup: { addListener() {} },
+    getURL: (p) => `chrome-extension://test/${p}`,
+    getContexts: async ({ contextTypes }) =>
+      contextTypes.includes('OFFSCREEN_DOCUMENT') && offscreenExists ? [{ contextType: 'OFFSCREEN_DOCUMENT' }] : [],
     onMessage: { addListener: (fn) => listeners.push(fn) },
-    sendMessage: (msg) => {
-      sendMessageCalls++;
-      // Simulate "no receiver" → the real API rejects; our code must swallow it.
-      return Promise.reject(new Error('Could not establish connection. Receiving end does not exist.'));
+    sendMessage: (msg, cb) => {
+      // Router → offscreen worker.
+      if (msg && msg.to === 'off') {
+        offMessages.push(msg);
+        // Simulate the offscreen worker replying.
+        const resp =
+          msg.type === 'ENQUEUE'
+            ? { ok: true, queued: (msg.items || []).length }
+            : { ok: true };
+        if (typeof cb === 'function') setTimeout(() => cb(resp), 0);
+        return;
+      }
+      // Broadcasts destined for the panel: reject (no panel open) — must be swallowed.
+      const err = new Error('Could not establish connection. Receiving end does not exist.');
+      if (typeof cb === 'function') setTimeout(() => cb(undefined), 0);
+      return Promise.reject(err);
     },
   },
+  offscreen: {
+    createDocument: async () => {
+      offscreenCreated++;
+      offscreenExists = true;
+    },
+  },
+  alarms: { create() {}, onAlarm: { addListener() {} } },
   action: { onClicked: { addListener() {} } },
   sidePanel: {
     setPanelBehavior: () => Promise.resolve(),
     open: () => Promise.reject(new Error('must be called during a user gesture')),
   },
   storage: {
-    local: {
-      get: async (k) => (typeof k === 'string' ? { [k]: storage[k] } : { ...storage }),
-      set: async (o) => Object.assign(storage, o),
-    },
+    local: { get: async () => ({}), set: async () => {} },
   },
 };
 
-// Evaluate the SW with chrome + fetch injected.
 globalThis.chrome = chrome;
 globalThis.fetch = async (url) => {
   if (String(url).includes('syndication')) {
@@ -70,31 +93,44 @@ assert.equal(listeners.length >= 1, true, 'onMessage listener registered');
 const dispatch = (msg, sender) =>
   new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('HANDLER HUNG (no response)')), 3000);
-    const ret = listeners[0](msg, sender || {}, (resp) => {
+    listeners[0](msg, sender || {}, (resp) => {
       clearTimeout(timer);
       resolve(resp);
     });
-    // return value true = async channel
-    if (ret !== true && ret !== false) {
-      // some impls return undefined; that's ok
-    }
   });
 
-// 1) BRIDGE_GIF must always answer, even though sidePanel.open rejects and the
-//    notifyPanel self-message rejects.
+// 1) BRIDGE_GIF enqueues through the offscreen worker and answers.
 {
   const resp = await dispatch(
     { type: 'BRIDGE_GIF', payload: { url: 'https://video.twimg.com/x.mp4', type: 'gif', width: 720, height: 720 } },
     { tab: { windowId: 42 } },
   );
   assert.equal(resp.ok, true, 'BRIDGE_GIF resolved ok');
-  assert.ok(resp.id, 'returned an id');
-  assert.equal(storage.queue.length, 1, 'queued one item');
-  assert.equal(storage.queue[0].state, 'pending');
-  console.log('  ✓ BRIDGE_GIF responds (survives sidePanel.open + self-message rejects)');
+  assert.ok(
+    offMessages.some((m) => m.type === 'ENQUEUE'),
+    'BRIDGE_GIF routed ENQUEUE to the offscreen worker',
+  );
+  assert.ok(offscreenCreated >= 1, 'created the offscreen document first');
+  console.log('  ✓ BRIDGE_GIF → ENQUEUE to offscreen (survives sidePanel.open + broadcast rejects)');
 }
 
-// 2) BRIDGE_GIF with no url answers an error (does not hang).
+// 2) Panel command (RUN) is routed to offscreen and answered.
+{
+  const resp = await dispatch({ type: 'RUN' });
+  assert.equal(resp.ok, true);
+  assert.ok(offMessages.some((m) => m.type === 'RUN'), 'RUN forwarded to offscreen');
+  console.log('  ✓ panel commands (RUN) are forwarded to the offscreen worker');
+}
+
+// 3) STATE is routed to offscreen.
+{
+  const resp = await dispatch({ type: 'STATE' });
+  assert.equal(resp.ok, true);
+  assert.ok(offMessages.some((m) => m.type === 'STATE'));
+  console.log('  ✓ STATE forwarded to offscreen');
+}
+
+// 4) BRIDGE_GIF with no url answers an error (does not hang).
 {
   const resp = await dispatch({ type: 'BRIDGE_GIF', payload: {} });
   assert.equal(resp.ok, false);
@@ -102,7 +138,7 @@ const dispatch = (msg, sender) =>
   console.log('  ✓ BRIDGE_GIF without url returns an error, never hangs');
 }
 
-// 3) EXTRACT_TWEET returns media.
+// 5) EXTRACT_TWEET returns media.
 {
   const resp = await dispatch({
     type: 'EXTRACT_TWEET',
@@ -115,12 +151,12 @@ const dispatch = (msg, sender) =>
   console.log('  ✓ EXTRACT_TWEET returns the mp4 for the real tweet');
 }
 
-// 4) Unknown message returns false and does not hang.
+// 6) Foreign / unknown messages return false and do not hang.
 {
-  const ret = listeners[0]({ type: 'NOPE' }, {}, () => {});
-  assert.equal(ret, false);
-  console.log('  ✓ unknown message returns false (no hang)');
+  assert.equal(listeners[0]({ type: 'NOPE' }, {}, () => {}), false);
+  assert.equal(listeners[0]({ to: 'panel', type: 'STATE' }, {}, () => {}), false, 'panel broadcasts ignored');
+  assert.equal(listeners[0]({ to: 'off', type: 'RUN' }, {}, () => {}), false, 'off broadcasts ignored');
+  console.log('  ✓ unknown/foreign messages return false (no hang)');
 }
 
-console.log('  (notifyPanel self-message rejects were swallowed; calls:', sendMessageCalls, ')');
 console.log('\nSERVICE WORKER TESTS PASSED');

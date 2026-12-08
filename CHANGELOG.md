@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented here.
 
+## [1.3.0] — 2026-12-08
+
+### Fixed
+- **Downloads no longer freeze or get stuck when the panel is closed.** All of the
+  work (the Telegram session, downloading from X, uploading, and the queue) used
+  to live in the side panel itself, so closing the panel killed everything
+  mid-flight and items sat in the queue until you re-opened it. That work now
+  runs in a persistent **offscreen worker**, which keeps running regardless of
+  the panel. The side panel is now just a view.
+- **The queue drains on its own.** A `chrome.alarms` heartbeat wakes the service
+  worker every minute, recreates the offscreen worker if needed, and pushes the
+  queue forward — so a queued GIF finishes even if you never open the panel.
+- **Hung steps time out and become retryable** instead of spinning forever:
+  downloads have a hard timeout with retries, uploads have an upload timeout,
+  and any item left "working" by a killed session is auto-repaired to retryable.
+- **Clearer errors — including network ones.** The user asked to know whether
+  the problem is their connection, so network failures are labeled distinctly
+  ("خطای شبکه — اتصال اینترنت را بررسی کن") instead of a generic failure.
+
 ## [1.2.0] — 2026-12-08
 
 ### Added

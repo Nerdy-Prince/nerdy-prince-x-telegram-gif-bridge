@@ -98,16 +98,22 @@ node build.mjs               # خروجی کامل در dist/
 ## ساختار پروژه
 ```
 src/
-  background/service-worker.js   باز کردن پنل + رلهٔ پیام‌ها + استخراج توییت
-  sidepanel/                     UI پنل (HTML/CSS/JS) + باندل نهایی
+  background/service-worker.js   رلهٔ پیام‌ها + نگه‌داشتن ورکر پس‌زمینه + استخراج توییت
+  offscreen/                     ورکر پایدار (سشن تلگرام + صف دانلود/آپلود)
+  sidepanel/                     UI پنل (HTML/CSS/JS) — فقط نمایش، بدون منطق سنگین
   content/x.js                   دکمهٔ «افزودن به تلگرام» روی X
   content/mytelegram.js          اسپات‌لایت راهنمای my.telegram.org
   lib/telegram.js                تمام منطق MTProto (لاگین + saveGif)
+  lib/queue-runner.js            موتور صف (مستقل از UI؛ داخل ورکر اجرا می‌شود)
   lib/x-extract.js               استخراج مدیای توییت
   lib/store.js                   مدیریت chrome.storage
 scripts/make-icons.py            ساخت آیکون‌ها
 build.mjs                        مونتاژ نهایی در dist/
 ```
+
+> [!NOTE]
+> صف و سشن تلگرام داخل یک **ورکر پس‌زمینهٔ پایدار (offscreen)** اجرا می‌شوند، نه داخل پنل؛
+> بنابراین بستن پنل باعث قطع دانلود/آپلود نمی‌شود و صف حتی بدون باز بودن پنل هم ادامه پیدا می‌کند.
 
 ## نکات امنیتی
 

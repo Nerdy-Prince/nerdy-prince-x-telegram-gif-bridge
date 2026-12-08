@@ -33,6 +33,16 @@ async function main() {
     inject: ['node-stdlib-browser/helpers/esbuild/shim'],
   });
 
+  // 1b) Offscreen worker bundle (owns the Telegram client + queue; also needs
+  //     the node polyfills because it bundles GramJS).
+  await build({
+    ...common,
+    entryPoints: ['src/offscreen/offscreen.js'],
+    outfile: `${OUT}/offscreen/offscreen.bundle.js`,
+    plugins: [stdlib(stdlibPackages)],
+    inject: ['node-stdlib-browser/helpers/esbuild/shim'],
+  });
+
   // 2) Background service worker: must be lean and node-free. It only needs the
   //    pure-JS extractor, so we bundle WITHOUT the node polyfills (those pull in
   //    process/global shims that crash an MV3 service worker on boot).
@@ -66,6 +76,7 @@ async function main() {
   await copyFile('manifest.json', `${OUT}/manifest.json`);
   await copyFile('src/sidepanel/panel.html', `${OUT}/sidepanel/panel.html`);
   await copyFile('src/sidepanel/panel.css', `${OUT}/sidepanel/panel.css`);
+  await copyFile('src/offscreen/offscreen.html', `${OUT}/offscreen/offscreen.html`);
   await copyFile('src/content/x.css', `${OUT}/content/x.css`);
   await copyFile('src/content/mytelegram.css', `${OUT}/content/mytelegram.css`);
   await cp('assets', `${OUT}/assets`, { recursive: true });
