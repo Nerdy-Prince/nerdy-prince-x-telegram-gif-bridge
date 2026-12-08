@@ -459,3 +459,29 @@ code {
 ::-webkit-scrollbar { width: 8px; }
 ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.12); border-radius: 4px; }
 ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.2); }
+
+/* --- Nerdy Prince signature ------------------------------------------------ */
+.np-sign {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.55);
+}
+.np-sign__made { margin-inline-end: auto; }
+.np-sign__made b { color: rgba(255, 255, 255, 0.85); }
+.np-sign a {
+  color: rgba(255, 255, 255, 0.7);
+  text-decoration: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  transition: color 140ms ease, border-color 140ms ease;
+}
+.np-sign a:hover {
+  color: #7fe3ff;
+  border-color: rgba(127, 227, 255, 0.5);
+}
