@@ -31,7 +31,7 @@ let creds = showView(base(), 'creds')
 writeFileSync('/tmp/snap_creds.html', creds);
 
 let login = showView(base(), 'login')
-  .replace('id="inp-phone" type="tel"', 'id="inp-phone" type="tel" value="+98 912 000 0000"');
+  .replace('id="inp-phone" type="tel"', 'id="inp-phone" type="tel" value="0912 000 0000"');
 writeFileSync('/tmp/snap_login.html', login);
 
 let hub = showView(base(), 'hub');

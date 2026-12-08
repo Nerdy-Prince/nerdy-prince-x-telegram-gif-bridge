@@ -7,6 +7,14 @@
 (کتابخانهٔ GramJS) و متد `messages.saveGif` انجام می‌شود — یعنی واقعاً به همان
 کالکشنی اضافه می‌شود که با زدن دکمهٔ GIF در کیبورد تلگرام می‌بینی.
 
+<p align="center">
+  <a href="https://x.com/Nerdy_Prince1"><img alt="X / Twitter" src="https://img.shields.io/badge/X-@Nerdy__Prince1-000000?logo=x&logoColor=white"></a>
+  <a href="https://github.com/Nerdy-Prince"><img alt="GitHub" src="https://img.shields.io/badge/GitHub-Nerdy--Prince-181717?logo=github&logoColor=white"></a>
+</p>
+
+> 🚀 ساختهٔ **Nerdy Prince** — اگر این پروژه به کارت آمد، توییت/گیت‌هابم را بی‌دریغ دنبال کن:
+> **X:** [@Nerdy_Prince1](https://x.com/Nerdy_Prince1) · **GitHub:** [@Nerdy-Prince](https://github.com/Nerdy-Prince)
+
 ---
 
 ## چرا این‌طور ساخته شده؟
@@ -102,11 +110,21 @@ build.mjs                        مونتاژ نهایی در dist/
 ```
 
 ## نکات امنیتی
-- `api_hash` و سشن فقط در `chrome.storage.local` روی همین دستگاه ذخیره می‌شوند
-  و هیچ‌وقت جایی ارسال نمی‌شوند.
+
+> [!WARNING]
+> **این اکستنشن با اکانت شخصی تلگرامت کار می‌کند.** برای احتیاط، پیشنهاد می‌کنیم
+> آن را به یک **اکانت تلگرام بی‌استفاده/جداگانه** وصل کنی و گیف‌ها را همان‌جا ذخیره کنی،
+> نه اکانت اصلی‌ات.
+
+- `api_hash`، شمارهٔ موبایل و سشن **فقط در `chrome.storage.local` روی همین دستگاه**
+  ذخیره می‌شوند و **هیچ‌وقت** به هیچ سرور یا سرویس ثالثی ارسال نمی‌شوند. هیچ بک‌اندی
+  وجود ندارد.
 - سشن با دکمهٔ «خروج از اکانت» یا «بازنشانی» کاملاً پاک می‌شود.
-- اکستنشن دسترسی به دامنه‌های `x.com`، `my.telegram.org`، `*.twimg.com` و
-  `*.web.telegram.org` دارد — نه بیشتر.
+- اکستنشن فقط به دامنه‌های `x.com`، `my.telegram.org`، `*.twimg.com` و
+  `*.web.telegram.org` دسترسی دارد — نه بیشتر.
+- کد کاملاً متن‌باز است؛ می‌توانی خودت بخوانی و مطمئن شوی.
+- با «خروج» یا «بازنشانی» می‌توانی هر لحظه دسترسی را قطع کنی؛ در `my.telegram.org`
+  هم می‌توانی اپ را حذف کنی تا `api_hash` باطل شود.
 
 ## عیب‌یابی
 | نشانه | راه‌حل |
