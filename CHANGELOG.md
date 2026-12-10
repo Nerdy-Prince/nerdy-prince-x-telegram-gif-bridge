@@ -2,6 +2,31 @@
 
 All notable changes to this project are documented here.
 
+## [1.3.2] — 2026-12-10
+
+### Fixed — the real cause of the hangs and the un-dismissable popup
+- **A bundled library was calling `alert()` — and that froze everything.** The
+  GramJS error constructors ship a debug leftover:
+  `alert("Missing MTProto Entity: ...")`. In the offscreen worker (our only
+  download/upload place) `alert` is a real, **synchronous, blocking** modal, so
+  every time it fired the whole worker locked up until you dismissed the dialog —
+  and Chrome kept re-showing it. That is exactly the report: downloads hanging,
+  and "a message from the extension" that would not close unless you ticked
+  "prevent this page from creating additional dialogs". The worker now silences
+  `alert`/`prompt` (and `confirm`) at startup, so a library can never block it
+  again. Verified in a real browser: `alert()` returns instantly and the worker
+  stays responsive (`quiet-verify`).
+- **A stalled Telegram connect could freeze the whole queue.** `isAuthorized()`
+  (which opens the MTProto socket) had no time limit; on a bad network it could
+  hang forever with nothing to interrupt it. It is now bounded (20s), so the
+  queue moves on and the item stays retryable instead of spinning.
+
+### Notes
+- The download/upload engine itself was already sound; the "hang" was the blocking
+  dialog + the unbounded connect, not the transfer logic.
+- Added `scripts/quiet-test.mjs` (unit) and `scripts/quiet-verify.mjs` (real
+  browser) so a future re-introduced dialog fails the suite.
+
 ## [1.3.1] — 2026-12-08
 
 ### Fixed (the extension was effectively broken after v1.3.0)

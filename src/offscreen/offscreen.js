@@ -9,9 +9,30 @@
 // It is the single writer of the `queue` storage key and the single owner of the
 // Telegram session. The side panel and service worker talk to it by message.
 
+// Silence blocking dialogs FIRST, before anything else is evaluated. The GramJS
+// bundle calls alert() from its error constructors, and a modal alert in this
+// headless document freezes the whole worker (the hang the user reported).
+import { silenceDialogs } from '../lib/quiet.js';
+silenceDialogs({ confirm: true });
+
 import * as Telegram from '../lib/telegram.js';
 import { Store, getLocal, setLocal } from '../lib/store.js';
 import { createQueueRunner } from '../lib/queue-runner.js';
+
+// Self-check, run once at startup in THIS module's own world (the same world the
+// bundled GramJS library runs in): an alert() must return immediately. If a
+// future bundle ever restores a native alert, this records it so the problem is
+// visible instead of silently freezing downloads again.
+let alertBlocking = null;
+(function measureAlert() {
+  try {
+    const t0 = Date.now();
+    globalThis.alert('__np_selfcheck__');
+    alertBlocking = Date.now() - t0 > 300;
+  } catch {
+    alertBlocking = false;
+  }
+})();
 
 /* ------------------------------ queue runner ------------------------------ */
 
@@ -75,7 +96,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   switch (type) {
     case 'PING':
-      reply(sendResponse, () => ({ alive: true }));
+      reply(sendResponse, () => ({
+        alive: true,
+        // Proves the dialog guard is active and non-blocking, so a stray alert()
+        // in a bundled library can never freeze this worker (see lib/quiet.js).
+        alertSilenced: !/native code/.test(String(globalThis.alert)),
+        alertBlocking: alertBlocking === true,
+      }));
       return true;
 
     case 'STATE':

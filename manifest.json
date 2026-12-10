@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Nerdy Prince — X → Telegram GIF Bridge",
   "short_name": "Nerdy Prince",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "description": "گیف‌های X را مستقیم و با یک کلیک به مجموعهٔ GIF های تلگرامت اضافه کن.",
   "default_locale": "fa",
   "minimum_chrome_version": "116",

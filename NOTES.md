@@ -145,6 +145,21 @@ connection this killed legitimate large clips and retried forever. Rebuilt:
 
 ---
 
+## A blocking `alert()` in a bundled library can freeze an extension worker
+
+- A real bug: GramJS's `TypeNotFoundError` constructor calls
+  `alert("Missing MTProto Entity: ...")`. In the offscreen document `alert` is a
+  real, **synchronous, blocking** modal — it froze the whole worker until the
+  user dismissed it, and Chrome kept re-showing it. Symptom: downloads hang and
+  a message "from the extension" that won't close.
+- Fix: stub `alert`/`prompt` (and `confirm` in headless contexts) at the very top
+  of the offscreen entry, before any other import is evaluated. See `src/lib/quiet.js`.
+- General rule: **a modal dialog must never come out of a headless extension
+  page.** Silence them and let the underlying error throw into the app's own
+  error path.
+- Also bound the MTProto connect (`isAuthorized`) with a timeout — an unbounded
+  `await` on a stalled socket is indistinguishable from a freeze.
+
 ## Hygiene
 
 - `dist/`, `node_modules/`, the zip are gitignored; only `src/` is source.

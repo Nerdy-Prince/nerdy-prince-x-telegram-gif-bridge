@@ -326,12 +326,18 @@ export function createQueueRunner(options = {}) {
   }
 
   // Anything left "working" from a previous (killed) session is retryable, never
-  // permanently stuck.
+  // permanently stuck. This runs at the START of a run, when `processing` is
+  // false — so by definition nothing from THIS run is working, and any "working"
+  // item is a leftover from a session that died mid-flight.
   async function repairStuck() {
     let repaired = false;
     for (const it of queue) {
       if (it.state === STATE.WORKING) {
-        Object.assign(it, { state: STATE.PENDING, progress: 0, detail: 'آمادهٔ تلاش مجدد' });
+        Object.assign(it, {
+          state: STATE.PENDING,
+          progress: 0,
+          detail: 'آمادهٔ تلاش مجدد',
+        });
         repaired = true;
       }
     }
@@ -362,9 +368,11 @@ export function createQueueRunner(options = {}) {
         if (!item || item.state !== STATE.PENDING) continue;
 
         // Stop if the user isn't signed in; leave the rest queued, not failed.
+        // Bounded: connecting to Telegram can stall on a bad network, and we must
+        // never let that freeze the whole queue.
         let authorized = false;
         try {
-          authorized = await telegram.isAuthorized();
+          authorized = await withTimeout(telegram.isAuthorized(), 20000, 'اتصال به تلگرام طول کشید');
         } catch {
           authorized = false;
         }
